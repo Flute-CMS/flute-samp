@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: connect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: shellcheck tools/*.sh
+      - run: python3 -m py_compile tools/mock_flute.py tests/verify_integration.py
+      # The Pawn lint is the compiler itself: build.sh fails on any warning, against both include sets.
+      - run: tools/docker.sh tools/build.sh
+      - run: tools/docker.sh env STDLIB=omp tools/build.sh
+
+  test:
+    name: Protocol logic in open.mp
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: connect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: tools/docker.sh tools/test.sh
+
+  integration:
+    name: End to end against the site mock
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: connect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: tools/docker.sh tools/integration.sh
+      - run: tools/docker.sh env TLS=1 tools/integration.sh
+
+  site-down:
+    name: Server survives an unreachable site
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: connect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: tools/docker.sh tools/site-down.sh
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, test, integration, site-down]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Package
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          (cd connect && tools/docker.sh tools/package.sh "$v")
+          mkdir -p dist
+          cp "connect/dist/FluteSampConnect-$v.zip" "dist/flute-samp-filterscript-$v.zip"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
